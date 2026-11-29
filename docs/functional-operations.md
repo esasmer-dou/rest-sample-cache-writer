@@ -25,7 +25,7 @@ These examples belong to released sample `0.8.3`, cache `0.9.2` and platform `4.
 | `sample.writer.scheduler-threads` | `2` | `3` |
 | `reactor.cache.redis.write-connections` | `2` | `4` |
 | `reactor.cache.redis.max-write-inflight` | Not set in the base file; production overlay sets `4` | `16` |
-| `reactor.cache.redis.snapshot-batch-enabled` | `true` in this sample; library default remains `false` | Inherits `true` |
+| `reactor.cache.redis.snapshot-batch-enabled` | `true` in this sample; library default is `true` from cache `0.10.0` | Inherits `true` |
 
 An entry limit is not a byte limit or a customer count: detail writes both ID and
 customer-number index entries. DB page size, Redis batch size and in-flight writes

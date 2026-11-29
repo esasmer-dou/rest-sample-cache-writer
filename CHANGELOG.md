@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 - 2026-11-29
+
+Aligned with REST/platform `4.10.1`, cache `0.10.0`, plain Dubbo `0.10.0` and Spring Dubbo `0.9.1`. Rust-owned JSON writers in the materializer (now a direct
+`rust-java-rest` dependency), the direct metadata snapshot and fused flat snapshot
+examples (`-Pdirect-snapshot-example`), and the cache snapshot batch, which is now
+on by default in the cache library as well as in this sample.
+
 ## 0.8.3 - 2026-11-23
 
 Aligned with REST/platform `4.9.0`.

@@ -76,6 +76,15 @@ public final class PostgresCustomerRepository extends JdbcRepository {
             where g.segment is not null and btrim(g.segment) <> ''
             order by g.segment, c.id
             """;
+    private static final String SELECT_RAW_SEGMENT_GROUPS = """
+            select c.id, c.customer_no, c.full_name, c.segment, c.status
+            from (select distinct segment from sample_customers order by segment limit 64) g
+            cross join lateral (
+              select id, customer_no, full_name, segment, status from sample_customers where segment = g.segment order by id limit ?
+            ) c
+            where g.segment is not null and btrim(g.segment) <> ''
+            order by g.segment, c.id
+            """;
     private static final String SELECT_STATUS_GROUPS = """
             select c.id, c.customer_no, c.full_name, c.segment, c.email, c.status, c.created_at, c.updated_at
             from (select distinct status from sample_customers order by status limit 32) g
@@ -86,8 +95,25 @@ public final class PostgresCustomerRepository extends JdbcRepository {
             order by g.status, c.id
             """;
 
-    private static final GroupQuery SEGMENT_GROUP_QUERY = GroupQuery.bounded(SELECT_SEGMENT_GROUPS, 64, "segment,id");
-    private static final GroupQuery STATUS_GROUP_QUERY = GroupQuery.bounded(SELECT_STATUS_GROUPS, 64, "status,id");
+    private static final GroupQuery SEGMENT_GROUP_QUERY = GroupQuery.cursor(SELECT_SEGMENT_GROUPS);
+    private static final GroupQuery RAW_SEGMENT_GROUP_QUERY = GroupQuery.cursor(SELECT_RAW_SEGMENT_GROUPS);
+    private static final GroupQuery STATUS_GROUP_QUERY = GroupQuery.cursor(SELECT_STATUS_GROUPS);
+    private static final GroupQuery RETENTION_CAMPAIGN_QUERY = GroupQuery.cursor("""
+            select id, customer_no, full_name, segment, status
+            from sample_customers
+            where status = 'active'
+            order by id
+            limit ?
+            """);
+    private static final GroupQuery RAW_STATUS_GROUP_QUERY = GroupQuery.cursor("""
+            select c.id, c.customer_no, c.full_name, c.segment, c.status
+            from (select distinct status from sample_customers order by status limit 32) g
+            cross join lateral (
+              select id, customer_no, full_name, segment, status from sample_customers where status = g.status order by id limit ?
+            ) c
+            where g.status is not null and btrim(g.status) <> ''
+            order by g.status, c.id
+            """);
 
     private PostgresCustomerRepository(CacheProperties properties) {
         this(
@@ -105,12 +131,17 @@ public final class PostgresCustomerRepository extends JdbcRepository {
 
     public void forEachCustomerPage(int pageSize, Consumer<List<SampleCustomer>> pageConsumer) {
         int boundedPageSize = Math.max(1, Math.min(pageSize, 5_000));
-        forEachIdPage(
-                boundedPageSize,
-                boundedPageSize,
-                lastSeenId -> findCustomerPage(boundedPageSize, lastSeenId),
-                SampleCustomer::id,
-                pageConsumer);
+        long lastSeenId = 0;
+        while (true) {
+            // One bounded lookahead row avoids a final empty query for full pages.
+            List<SampleCustomer> page = findCustomerPage(boundedPageSize + 1, lastSeenId);
+            boolean hasMore = page.size() > boundedPageSize;
+            if (hasMore) page.remove(boundedPageSize);
+            if (page.isEmpty()) return;
+            lastSeenId = page.getLast().id();
+            pageConsumer.accept(page);
+            if (!hasMore) return;
+        }
     }
 
     public List<String> findSegments() {
@@ -135,10 +166,35 @@ public final class PostgresCustomerRepository extends JdbcRepository {
                 SampleCustomerJdbcMapper::map, SampleCustomer::segment, 64, bounded, consumer);
     }
 
+    /** Same bounded cursor as forEachSegment, with only the five raw summary columns. */
+    public void forEachRawSegment(int limit, GroupVisitor<String> consumer) {
+        int bounded = Math.max(1, Math.min(limit, 1_000));
+        forEachRawQueryGroup("Read segment projection", RAW_SEGMENT_GROUP_QUERY, s -> s.setInt(1, bounded),
+                row -> row.getString("segment"), 64, bounded, consumer);
+    }
+
+    /** Explicit streaming entry point; segment reads now use the cursor by default. */
+    public void forEachRawSegmentStreaming(int limit, GroupVisitor<String> consumer) {
+        forEachRawSegment(limit, consumer);
+    }
+
     public void forEachStatus(int limit, BiConsumer<String, List<SampleCustomer>> consumer) {
         int bounded = Math.max(1, Math.min(limit, 1_000));
         forEachQueryGroup("Read status projection", STATUS_GROUP_QUERY, s -> s.setInt(1, bounded),
                 SampleCustomerJdbcMapper::map, SampleCustomer::status, 32, bounded, consumer);
+    }
+
+    /** Status summaries need no email, timestamp, DTO or retained row list. */
+    public void forEachRawStatus(int limit, GroupVisitor<String> consumer) {
+        int bounded = Math.max(1, Math.min(limit, 1_000));
+        forEachRawQueryGroup("Read status projection", RAW_STATUS_GROUP_QUERY, s -> s.setInt(1, bounded),
+                row -> row.getString("status"), 32, bounded, consumer);
+    }
+
+    public void forEachRawRetentionCampaign(int limit, GroupVisitor<String> consumer) {
+        int bounded = Math.max(1, Math.min(limit, 1_000));
+        forEachRawQueryGroup("Read retention campaign", RETENTION_CAMPAIGN_QUERY, s -> s.setInt(1, bounded),
+                row -> "retention", 1, bounded, consumer);
     }
 
     public List<SampleCustomer> findCustomersByStatus(String status, int limit) {

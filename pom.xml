@@ -7,13 +7,13 @@
     <parent>
         <groupId>com.reactor</groupId>
         <artifactId>rust-java-platform-parent</artifactId>
-        <version>4.9.0</version>
+        <version>4.10.1</version>
         <relativePath/>
     </parent>
 
     <groupId>com.reactor.sample</groupId>
     <artifactId>rest-sample-cache-writer</artifactId>
-    <version>0.8.3</version>
+    <version>0.9.0</version>
     <packaging>jar</packaging>
 
     <name>rest-sample-cache-writer</name>
@@ -25,9 +25,16 @@
         <slf4j.version>1.7.35</slf4j.version>
         <junit.version>5.11.4</junit.version>
         <exec.mainClass>com.reactor.sample.cache.writer.app.RestSampleCacheWriterApplication</exec.mainClass>
+        <!-- Scheduler sample: uses core JSON writers only; it registers no REST routes or components, so no AOT index exists. -->
+        <reactor.aot.skip>true</reactor.aot.skip>
     </properties>
 
     <dependencies>
+        <!-- Direct JSON writers (com.reactor.rust.json) are used by the main code; java-rust-cache marks core optional. -->
+        <dependency>
+            <groupId>com.reactor</groupId>
+            <artifactId>rust-java-rest</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.reactor</groupId>
             <artifactId>rust-java-jdbc</artifactId>
@@ -93,6 +100,31 @@
         </plugins>
     </build>
     <profiles>
+        <profile>
+            <id>direct-snapshot-example</id>
+            <properties>
+                <exec.mainClass>com.reactor.sample.cache.writer.example.DirectMetadataSnapshotExample</exec.mainClass>
+            </properties>
+            <dependencies>
+                <dependency>
+                    <groupId>com.reactor</groupId>
+                    <artifactId>rust-java-rest</artifactId>
+                </dependency>
+            </dependencies>
+            <build><plugins><plugin>
+                <groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <id>direct-snapshot-example-source</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals>
+                        <configuration><sources><source>src/direct-snapshot-example/java</source></sources></configuration>
+                    </execution>
+                    <execution>
+                        <id>direct-snapshot-example-tests</id><phase>generate-test-sources</phase><goals><goal>add-test-source</goal></goals>
+                        <configuration><sources><source>src/direct-snapshot-example/test</source></sources></configuration>
+                    </execution>
+                </executions>
+            </plugin></plugins></build>
+        </profile>
         <profile>
             <id>glowroot</id>
             <properties>

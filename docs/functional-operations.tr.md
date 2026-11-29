@@ -25,7 +25,7 @@ sürümlerine aittir (isteğe bağlı agent `0.7.1`). Hizalanmış paketleri ve 
 | `sample.writer.scheduler-threads` | `2` | `3` |
 | `reactor.cache.redis.write-connections` | `2` | `4` |
 | `reactor.cache.redis.max-write-inflight` | Temel dosyada yok; production dosyasında `4` | `16` |
-| `reactor.cache.redis.snapshot-batch-enabled` | Bu sample'da `true`; kütüphane varsayılanı `false` kalır | `true` devralınır |
+| `reactor.cache.redis.snapshot-batch-enabled` | Bu sample'da `true`; kütüphane varsayılanı cache `0.10.0` ile `true` | `true` devralınır |
 
 Kayıt sınırı byte sınırı veya müşteri sayısı değildir: detail hem ID hem müşteri
 numarası index kaydını yazar. DB sayfası, Redis batch boyutu ve uçuşta yazma sayısı

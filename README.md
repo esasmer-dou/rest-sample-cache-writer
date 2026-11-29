@@ -8,7 +8,7 @@ Java business code and native ABIs are unchanged. Upgrade the aligned dependenci
 
 [English](README.md) | [Türkçe](README.tr.md)
 
-## Compose
+Read customer data from PostgreSQL and publish it to Redis. Run once or set a separate refresh interval for each data group.
 
 Use [Quick Start](#quick-start) to run this sample on its own.
 
@@ -16,10 +16,14 @@ To run all four samples with PostgreSQL and Redis, follow the [shared Compose se
 
 ## Start With 0.8.3
 
-Projection jobs reuse prepared JSON field names and bounded JDBC/Redis work. Per-projection schedules, locks, fencing and TTL safety remain intact. The writer still owns DB-to-Redis publication, not REST reads.
+### Optional Flat JSON Writer
 
 [Usage guide](docs/functional-operations.md) · [Release notes](docs/RELEASE_NOTES_v0.8.3.md)
 
+This separate example does not replace the normal nested customer projections.
+Use the normal writer for nested objects, collections or decimal values. The
+guide includes the build profile, run command and ownership rules. Fewer Java
+construction sites do not by themselves guarantee lower RSS or better p99.
 
 Feature, run and error map: [Usage examples](docs/functional-operations.md).
 
@@ -49,6 +53,10 @@ REST server or a Redis read plane to this process unless it has a separate measu
 The POM uses `rust-java-platform-parent` and one `rust-java-starter-cache-writer` dependency. This
 starter intentionally does not pull the REST runtime into the scheduled writer process. Code
 generators stay on the compiler path and are not packaged as production classes.
+
+The separate, default-off [direct metadata snapshot example](docs/direct-snapshot-example.md)
+adds the direct writer dependency only through its own Maven profile. The normal heap startup
+is unchanged; this example makes no performance claim.
 
 ## Current Checkout
 
@@ -165,6 +173,43 @@ For example, a campaign-only process can use:
 sample.writer.projections=campaign,meta
 ```
 
+## Optional Direct Segment Publication
+
+The current checkout can write the `segment` projection directly from JDBC rows.
+The existing heap writer stays the default; other projections are unchanged.
+Keep the Quick Start DB/Redis settings and add
+`"-Dsample.writer.direct-segment.enabled=true"` to the Maven startup command,
+or set these properties in your startup overlay:
+
+```properties
+sample.writer.direct-segment.enabled=true
+reactor.cache.redis.snapshot-batch-enabled=true
+```
+
+Restart to change this choice. It requires standalone Redis or Sentinel and a
+matching JNI library with owned snapshot batching and direct append support.
+Missing support fails startup; it does not silently select the heap path.
+This is the normal segment materializer, not the separate metadata example.
+
+- Each scoped group is consumed fully, once, on its callback thread. Do not retain
+  the group or its borrowed `ResultSet`, or advance/close that result set yourself.
+- Limits are 64 groups, 1..1000 rows per group (`sample.writer.segment-index-limit`,
+  default 100), and 1 MiB encoded JSON per group. One startup-owned direct buffer
+  is reused; overlapping direct segment refreshes are rejected, not queued.
+- Java encodes the JSON. The owned batch copies its encoded range through JNI
+  before the callback returns, so the next group can safely reuse the buffer.
+  This is not a Rust JSON encoder or a zero-copy append.
+- After consuming rows, do not retry the callback, rerun SQL or switch to the heap
+  writer on failure/overflow. Pre-publication interruption aborts publication and
+  preserves the interrupt flag. A network commit already in progress can still
+  have an ambiguous outcome; it is not automatically replayed.
+
+The direct query reads only `id`, `customer_no`, `full_name`, `segment` and
+`status`. Filtering, ordering and row limits stay the same. The encoder reuses
+the group's segment value instead of reading it again for each customer.
+JSON shape, TTL and fencing remain unchanged. Functional tests do not prove
+lower memory use or faster refreshes; measure those separately.
+
 ## Schedule, TTL, and Lock
 
 Released sample `0.8.0` enables `reactor.cache.redis.snapshot-batch-enabled=true`
@@ -192,14 +237,24 @@ errors are not replayed. `snapshot_script_cache_misses` and
 Wire bytes include the additional cold-cache commands; `write_calls` counts
 the two logical write operations, not individual script-cache retries.
 
-
-Segment and status refreshes use a bounded grouped query per projection. Complete
-results up to 64 rows use a single autocommit SELECT;
-larger results keep the database cursor after a bounded probe.
+Segment and status refreshes use one bounded cursor SELECT per projection,
+for both small and large results. There is no preliminary query or replay.
 The query limits the group count and the number of customers in each group.
 Only the current group is mapped into Java objects. This avoids one extra query per segment
-or status. Detail refreshes still use ID-based pages. JSON shapes, TTL, replica
-locks and atomic snapshot publication are unchanged.
+or status. Detail refreshes still use ID-based pages. They read at most one extra
+row to check whether another page exists. With 128 customers and
+`sample.writer.page-size=64`, two SELECTs replace the previous three. The extra
+row is not passed to the callback; it is read again on the next page. Each
+callback still receives at most 64 rows, after the JDBC connection is released.
+This trades at most one extra row mapping per page for removing the final empty
+query. Very small pages therefore have a higher relative mapping cost. It is not
+a zero-allocation pagination path. Pages do not share a database transaction;
+rows inserted during a refresh can be picked up by the next refresh.
+JSON shapes, TTL, replica locks and atomic snapshot publication are unchanged.
+
+Campaign and metadata reads start inside the snapshot callback. If the worker
+is already interrupted, the refresh stops before querying the database. The
+previously published snapshot remains available. Cancellation is not retried.
 
 The `meta` projection reads counts, segment names and status names in one SQL
 statement. These values share the same database snapshot. The limits remain 64
@@ -272,6 +327,70 @@ TTL and Hikari limits are unchanged. Compare refresh duration and RSS over the
 same number of successful refreshes. Lower RSS is not a gain if publishing slows
 down or misses its interval.
 
+### OpenJ9 Startup Compilation Peak
+
+If a fresh writer pod briefly uses much more memory before its first refresh,
+check the JIT log before reducing the heap. OpenJ9 can compile the JDK's large,
+generated `SystemModules` module descriptor method during startup. Compiler
+scratch memory is separate from the Java heap and the native packet pool.
+
+For this specific cause, test the following optional setting. It excludes only
+that generated JDK method from compilation. JIT stays enabled for application
+code. It is independent of the huge-page setting above and is not an image
+default. Use the same OpenJ9 build for your comparison.
+
+```yaml
+env:
+  - name: JAVA_TOOL_OPTIONS
+    value: >-
+      -Xms24m -Xmx96m -Xss192k -Xgc:threads=1
+      -XX:ActiveProcessorCount=1 -Xtune:virtualized
+      -Xjit:exclude={jdk/internal/module/SystemModules*.moduleDescriptors*}
+```
+
+This replaces the full `JAVA_TOOL_OPTIONS` value. Keep any other JVM options
+required by your deployment. Compare cold startup peak RSS, refreshes per second
+and p99 refresh duration. Keep the option only when your workload benefits; it
+does not cap total RSS or fix Redis/SQL waits. Remove the exclusion to roll back.
+Native checksum verification, locks, TTL and refresh behavior stay unchanged.
+
+### Optional JIT Working-Memory Limit
+
+Use this only if the JIT log identifies a large compilation of your refresh
+callback. The startup exclusion above does not limit compilation of application
+code. Reducing the heap does not limit the compiler's temporary working memory.
+
+The following combination passed a focused byte-array/owned/fused snapshot
+comparison on Semeru 21.0.12.15 / OpenJ9 0.61.0. JIT remained enabled. The test
+used one CPU, one compilation thread and the same snapshot data in every arm.
+This is an optional, version-specific recipe. It is not the image default.
+
+```yaml
+env:
+  - name: JAVA_TOOL_OPTIONS
+    value: >-
+      -Xms16m -Xmx64m -Xss256k -XX:ActiveProcessorCount=1
+      -Xshareclasses:none -XcompilationThreads1
+      -Xjit:exclude={jdk/internal/module/SystemModules*.moduleDescriptors*},scratchSpaceLimit=16384,scratchSpaceLowerBound=16384,scratchSpaceLimitKBForHotCompilations=16384,scratchSpaceFactorWhenJSR292Workload=1
+```
+
+The three capacity values use KiB: `16384` is 16 MiB. The JSR292 workload
+multiplier is `1`; it is not a byte size. These options control compiler working
+memory, not total JVM memory or total RSS. These are advanced OpenJ9 options,
+not cache-library properties. Check support again when changing the JVM build.
+Do not apply them to HotSpot.
+
+In this focused comparison, owned/fused refresh throughput improved by
+2.77–7.13% and writer-thread allocation fell by about 20%. All six comparisons
+passed the p99 and +3 MiB RSS/peak checks. This measures the code **and** the
+runtime recipe together. It is not a code-only gain or a guarantee for every
+service. A long-running Java-heavy workload was not qualified by this test.
+
+Keep your deployment's other required JVM options. Compare cold-start peak,
+refresh throughput and p99 before adopting the recipe. To roll back only this
+limit, remove the four `scratchSpace...` options. Do not disable JIT. Cache
+keys, snapshot consistency, locks, TTL and Java business code do not change.
+
 ## Configuration
 
 The application reads configuration in this order:
@@ -300,7 +419,7 @@ Important starting values:
 | `sample.writer.scheduler-threads` | `2` | Independent projections cannot finish on time |
 | `sample.writer.page-size` | `500` | Measure DB latency and heap before increasing |
 | `reactor.cache.redis.write-connections` | `2` | Redis write queue is the measured bottleneck |
-| `reactor.cache.redis.max-write-inflight` | `4` | Increase only with Redis capacity evidence |
+| `reactor.cache.redis.max-write-inflight` | `4` | Increase only if Redis can handle more concurrent writes |
 
 Do not increase all limits together. That hides the real bottleneck and increases RSS.
 
@@ -407,13 +526,46 @@ Add these server IDs to `~/.m2/settings.xml`:
 
 ## Frequent Refreshes Without Schedule Drift
 
-The source repository declares a bounded group-query plan for segment and status
-reads. A complete result of at most 64 rows uses one autocommit SELECT. A larger
-result uses the original streaming cursor; probe rows are never published or
-combined with that cursor snapshot. No database result cache is introduced.
-The probe adds one bounded read on overflow. For workloads that routinely exceed
-the bound, use the original string-SQL `forEachQueryGroup` overload directly.
+Segment and status reads use `GroupQuery.cursor(sql)` by default. There is no probe or query
+replay. The default summary writer reads only `id`, `customer_no`, `full_name`,
+`segment` and `status`. It writes borrowed rows directly into a bounded JSON buffer;
+it does not build a customer list or read unused email and timestamp columns.
+The `index.size` count is filled in while creating the final output after consuming
+the cursor once. The encoded customer array is not shifted in scratch memory first. JSON field
+order and payload bytes stay unchanged. Existing typed repository methods remain
+available for business logic that needs full customer objects.
+
+One refresh owns the scratch buffer. It starts at 4 KiB and reuses up to 32 KiB
+between groups. This avoids repeatedly shrinking and growing ordinary summaries.
+A new group drops scratch capacity above 32 KiB. There is no global or thread-local
+buffer pool. The existing 1 MiB JSON limit still applies. Each completed group
+returns its own `byte[]`, so later buffer reuse cannot change queued data.
+This is not a response cache or a zero-copy path. Failures and interruption stop
+the refresh before publication; the cursor is never retried.
+
+The cursor holds one database connection until its callback completes, including
+any Redis batch flush in that callback. Keep callbacks short and avoid unrelated
+I/O. Detail paging is different: its connection is released before the page callback.
+No database result cache is introduced. Other repositories can explicitly choose
+either plan; the library's bounded-query behavior has not changed.
 Java still owns validation, JSON generation and the Redis fenced publication.
+The detail writer prepares its fixed JSON section headers once with
+`Utf8JsonWriter.literal(...)`. It copies these immutable bytes directly into
+the bounded output buffer. Customer values still use the escaping field API.
+No instruction interpreter, reflection, worker or per-thread buffer is added.
+
+The `campaign` refresh uses the same five summary columns. It selects active
+customers in ascending ID order and clamps `sample.writer.campaign-candidate-limit`
+to `1..1000`. The cursor writes one bounded payload, without a customer list.
+`selection.candidateCount` is filled in directly in the final output after the
+single pass, without shifting the candidate array in scratch memory. The JSON structure
+and existing typed repository methods stay unchanged.
+
+For campaign refreshes, the JDBC connection closes before the payload is sent to
+Redis. A successful empty query publishes an empty `candidates` array. A query,
+encoding, cancellation or connection-close failure stops publication; it does not
+publish an empty replacement. This removes unused columns and DTO creation, not
+the final `byte[]` allocation. The existing 1 MiB JSON limit still applies.
 
 For short refresh intervals, `sample.writer.phase-anchored=true` keeps the initial
 spacing between projections. The default `false` waits a full interval after each

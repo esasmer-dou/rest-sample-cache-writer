@@ -8,7 +8,7 @@ Java iş kodu ve native ABI'ler değişmez. Eşleşen bağımlılıkları birlik
 
 [English](README.md) | [Türkçe](README.tr.md)
 
-## Compose
+PostgreSQL’den müşteri verisini okuyup Redis’e yazın. Bir kez çalıştırabilir veya her veri grubu için ayrı bir yenileme aralığı seçebilirsiniz.
 
 Bu örneği tek başına çalıştırmak için [Hızlı Başlangıç](#hızlı-başlangıç) bölümünü izleyin.
 
@@ -16,10 +16,14 @@ Dört örneği PostgreSQL ve Redis ile birlikte çalıştırmak için [ortak Com
 
 ## 0.8.3 İle Başlayın
 
-Projection işleri, hazırlanmış JSON alan adlarını ve sınırlı JDBC/Redis işlemlerini kullanır. Projection bazlı zamanlama, kilit, fencing ve TTL koruması korunur. Writer, veritabanından Redis'e yayın yapar; REST okuma yapmaz.
+### İsteğe Bağlı Düz JSON Writer
 
 [Kullanım rehberi](docs/functional-operations.tr.md) · [Sürüm notları](docs/RELEASE_NOTES_v0.8.3.tr.md)
 
+Bu ayrı örnek, normal iç içe müşteri projection'larının yerine geçmez. İç içe
+nesne, koleksiyon veya ondalık değer için normal writer'ı kullanın. Rehberde
+derleme profili, çalıştırma komutu ve bellek sahipliği kuralları vardır. Java'da
+daha az nesne kurmak tek başına daha düşük RSS veya daha iyi p99 garantisi değildir.
 
 Özellik, çalıştırma ve hata eşleştirmesi: [Kullanım örnekleri](docs/functional-operations.tr.md).
 
@@ -50,6 +54,10 @@ plane eklemeyin.
 POM, `rust-java-platform-parent` ve tek bir `rust-java-starter-cache-writer` bağımlılığı kullanır.
 Bu starter scheduler process'ine REST runtime eklemez. Kod üreteçleri yalnız derleyici yolunda kalır
 ve production sınıfı olarak pakete girmez.
+
+Ayrı ve varsayılan kapalı [direct metadata snapshot örneği](docs/direct-snapshot-example.tr.md),
+direct writer bağımlılığını yalnız kendi Maven profiliyle ekler. Normal heap başlangıcı değişmez;
+örnek performans kazancı iddia etmez.
 
 ## Güncel Kaynak Ayarları
 
@@ -166,6 +174,44 @@ Yalnızca kampanya verisi üreten bir uygulama şu ayarı kullanabilir:
 sample.writer.projections=campaign,meta
 ```
 
+## İsteğe Bağlı Doğrudan Segment Yayını
+
+Güncel kaynak kodda `segment` projection'ı doğrudan JDBC satırlarından yazılabilir.
+Mevcut heap yazıcısı varsayılan kalır; diğer projection'lar değişmez.
+Hızlı Başlangıç bölümündeki DB/Redis ayarlarını koruyup Maven başlangıç komutuna
+`"-Dsample.writer.direct-segment.enabled=true"` ekleyin veya başlangıç ayar dosyanıza
+şu değerleri yazın:
+
+```properties
+sample.writer.direct-segment.enabled=true
+reactor.cache.redis.snapshot-batch-enabled=true
+```
+
+Bu seçimi değiştirmek için uygulamayı yeniden başlatın. Standalone Redis veya
+Sentinel ve owned snapshot batch ile direct append destekleyen uyumlu JNI
+kütüphanesi gerekir. Destek yoksa başlangıç durur; sessizce heap yoluna geçilmez.
+Bu, normal segment yenilemesidir; ayrı metadata örneği değildir.
+
+- Her veri grubu, callback'in kendi thread'inde bir kez ve tamamen tüketilir.
+  Grubu veya ödünç `ResultSet` nesnesini saklamayın; satır imlecini kendiniz
+  ilerletmeyin veya kapatmayın.
+- Sınırlar 64 grup, grup başına 1..1000 satır (`sample.writer.segment-index-limit`,
+  varsayılan 100) ve grup başına 1 MiB JSON'dur. Başlangıçta ayrılan tek direct
+  buffer yeniden kullanılır; çakışan doğrudan segment işleri kuyruğa alınmaz, reddedilir.
+- JSON'u Java üretir. Owned batch, callback dönmeden önce üretilen aralığı JNI
+  üzerinden kendi belleğine kopyalar; sonraki grup buffer'ı güvenle kullanabilir.
+  Bu yol Rust JSON encoder'ı veya sıfır kopyalı append değildir.
+- Satırlar tüketildikten sonra hata/taşma durumunda callback'i tekrarlamayın,
+  SQL'i yeniden çalıştırmayın veya heap yazıcısına geçmeyin. Yayın öncesi kesme
+  isteği yayını durdurur ve interrupt flag'ini korur. Ağ üzerinden commit başlamışsa
+  sonuç belirsiz kalabilir; işlem otomatik tekrarlanmaz.
+
+Doğrudan sorgu yalnız `id`, `customer_no`, `full_name`, `segment` ve `status`
+kolonlarını okur. Filtreler, sıralama ve satır sınırları değişmez. Yazıcı, her
+müşteri için segment alanını tekrar okumak yerine grubun segment değerini kullanır.
+JSON biçimi, TTL ve fencing değişmez. İşlev testleri daha düşük bellek
+kullanımını veya daha hızlı yenilemeyi kanıtlamaz; bunları ayrıca ölçün.
+
 ## Çalışma Aralığı, TTL ve Kilit
 
 Yayımlanmış sample `0.8.0`, cache `0.9.0` ile
@@ -195,7 +241,6 @@ ve Lua çalışma hataları yeniden denenmez. Cache metriklerindeki
 gösterir. Gönderilen byte sayısına ek ilk çağrılar da dahildir. `write_calls`
 iki mantıksal yazma işlemini sayar; script cache için ek ağ çağrılarını saymaz.
 
-
 `meta` projection'ı sayıları, segment adlarını ve durum adlarını tek SQL sorgusunda
 okur. Bu üç bilgi aynı veritabanı görünümünden gelir. Segment sınırı 64, durum
 sınırı 32 olarak kalır. Boş adlar bu sınırlar uygulandıktan sonra çıkarılır.
@@ -203,13 +248,24 @@ JDBC dizileri ve bağlantı okuma sonunda bırakılır. Ek pool, thread, cache v
 property gerekmez. Redis kilidi ve fencing kontrolleri korunur. Azalan şey
 veritabanına gidiş geliş sayısıdır; tutarlılık kontrolü değildir.
 
-Segment ve durum yenilemesi, her projection için sınırlı bir gruplu sorgu kullanır.
-Kaynak kodda, tamamı en fazla 64 satır olan sonuç tek autocommit SELECT ile okunur.
-Daha büyük sonuçlarda sınırlı ön okumanın ardından mevcut DB cursor'ı kullanılır.
+Segment ve durum yenilemesi, her projection için tek bir sınırlı cursor SELECT kullanır.
+Küçük ve büyük sonuçlarda aynı yol izlenir. Ön okuma ve sorgu tekrarı yapılmaz.
 Sorgu hem grup sayısını hem de grup başına müşteri sayısını sınırlar.
 Yalnız o anda yazılan grup Java nesnelerine dönüştürülür. Her segment veya durum için
 ayrı sorgu çalıştırılmaz. Detay yenilemesi, ID üzerinden sayfalama yapmaya devam eder.
+Sonraki sayfayı kontrol etmek için en fazla bir ek satır okunur.
+128 müşteri ve `sample.writer.page-size=64` için sorgu sayısı üçten ikiye iner.
+Ek satır callback'e verilmez; sonraki sayfada yeniden okunur. Her callback en fazla
+64 satır alır. JDBC bağlantısı callback başlamadan önce bırakılır.
+Son boş sorguyu kaldırmak için sayfa başına en fazla bir ek kayıt Java nesnesine
+dönüştürülür. Çok küçük sayfalarda bu ek işin oranı daha yüksektir. Bu yol sıfır
+allocation iddiası taşımaz. Sayfalar ortak bir veritabanı transaction'ı kullanmaz.
+Yenileme sırasında eklenen kayıtlar bir sonraki yenilemede alınabilir.
 JSON biçimi, TTL, replica kilitleri ve snapshot'ın atomik yayını değişmez.
+
+Kampanya ve metadata sorguları snapshot callback'i içinde başlar. Çalışan thread
+önceden kesilmişse veritabanı sorgusu çalışmaz. Son yayımlanan snapshot okunabilir
+kalmaya devam eder. İptal edilen işlem otomatik olarak tekrarlanmaz.
 
 Her projection bağımsız çalışır.
 
@@ -274,6 +330,75 @@ Bu reçete OpenJ9 içindir. Scheduler thread'leri, yenileme aralığı, Redis ba
 boyutu, TTL ve Hikari limitleri değişmez. Aynı sayıda başarılı yenileme için süreyi
 ve RSS'i karşılaştırın. Yayınlama yavaşlıyorsa veya yenileme aralığını kaçırıyorsa
 tek başına düşük RSS yeterli değildir.
+
+### OpenJ9 Başlangıç Derlemesinde Bellek Tepesi
+
+Yeni writer pod'u ilk yenilemeden önce kısa süreli çok yüksek bellek kullanıyorsa
+heap'i küçültmeden önce JIT kaydına bakın. OpenJ9, JDK'nın üretilmiş ve büyük
+`SystemModules` modül tanımlayıcı metodunu başlangıçta derleyebilir. Derleyicinin
+geçici belleği Java heap'inden ve native paket havuzundan ayrıdır.
+
+Sorun bu metottan kaynaklanıyorsa aşağıdaki isteğe bağlı ayarı deneyin.
+Yalnız bu üretilmiş JDK metodunun derlenmesini engeller. Uygulama kodunda JIT
+çalışmaya devam eder. Yukarıdaki büyük sayfa ayarından bağımsızdır. Image'da
+varsayılan değildir. Karşılaştırmada aynı OpenJ9 sürümünü kullanın.
+
+```yaml
+env:
+  - name: JAVA_TOOL_OPTIONS
+    value: >-
+      -Xms24m -Xmx96m -Xss192k -Xgc:threads=1
+      -XX:ActiveProcessorCount=1 -Xtune:virtualized
+      -Xjit:exclude={jdk/internal/module/SystemModules*.moduleDescriptors*}
+```
+
+Bu değer, `JAVA_TOOL_OPTIONS` içeriğinin tamamını değiştirir. Ortamınızın ihtiyaç
+duyduğu diğer JVM seçeneklerini koruyun. Soğuk başlangıçtaki tepe RSS'i,
+saniyedeki yenileme sayısını ve p99 yenileme süresini karşılaştırın. Ayarı yalnız
+kendi iş yükünüzde yarar sağlıyorsa koruyun. Toplam RSS'i sınırlamaz ve Redis/SQL
+beklemelerini çözmez. Geri dönmek için derleme dışı bırakma seçeneğini kaldırın.
+Native checksum doğrulaması, kilit, TTL ve yenileme davranışı değişmez.
+
+### İsteğe Bağlı JIT Çalışma Belleği Sınırı
+
+Bu ayarı yalnız JIT kaydı, yenileme metodunuzun derlenirken çok bellek
+kullandığını gösteriyorsa deneyin. Yukarıdaki başlangıç ayarı, uygulama
+metotlarının derlenmesini sınırlamaz. Heap'i küçültmek de derleyicinin geçici
+çalışma belleğini sınırlamaz.
+
+Aşağıdaki ayarlar Semeru 21.0.12.15 / OpenJ9 0.61.0 üzerinde sınandı. Aynı
+snapshot verisiyle byte dizisi, owned ve fused yolları karşılaştırıldı. JIT
+açık kaldı. Testte bir CPU ve bir derleme thread'i kullanıldı. Bu reçete isteğe
+bağlıdır ve belirtilen JVM sürümüyle ölçülmüştür. Image'da varsayılan değildir.
+
+```yaml
+env:
+  - name: JAVA_TOOL_OPTIONS
+    value: >-
+      -Xms16m -Xmx64m -Xss256k -XX:ActiveProcessorCount=1
+      -Xshareclasses:none -XcompilationThreads1
+      -Xjit:exclude={jdk/internal/module/SystemModules*.moduleDescriptors*},scratchSpaceLimit=16384,scratchSpaceLowerBound=16384,scratchSpaceLimitKBForHotCompilations=16384,scratchSpaceFactorWhenJSR292Workload=1
+```
+
+Üç kapasite değerinin birimi KiB'dir: `16384`, 16 MiB anlamına gelir. JSR292 iş
+yükü çarpanı `1` olarak verilmiştir; bu değer byte boyutu değildir. Bu ayarlar
+derleyicinin çalışma belleğini yönetir. Toplam JVM belleğini veya RSS'i 16 MiB
+ile sınırlamaz. Bunlar cache kütüphanesinin property'leri değil, ileri düzey
+OpenJ9 seçenekleridir. JVM sürümünü değiştirirken desteği yeniden kontrol edin.
+HotSpot üzerinde kullanmayın.
+
+Bu dar kapsamlı karşılaştırmada owned/fused yenileme hızı %2,77–7,13 arttı.
+Writer thread'inin allocation değeri yaklaşık %20 azaldı. Altı karşılaştırmanın
+tamamında p99 ve +3 MiB RSS/tepe kontrolleri geçti. Sonuç **kod ile runtime
+ayarının birlikte** etkisidir. Yalnız kodun kazancı değildir. Her servis için
+aynı sonucu garanti etmez. Uzun çalışan, Java işi yoğun bir uygulamanın kabulü
+bu testle verilmedi.
+
+Ortamınızın ihtiyaç duyduğu diğer JVM seçeneklerini koruyun. Ayarı seçmeden
+önce soğuk başlangıç tepesini, yenileme hızını ve p99'u karşılaştırın. Yalnız bu
+sınırı geri almak için dört `scratchSpace...` seçeneğini kaldırın. JIT'i
+kapatmayın. Cache anahtarları, snapshot tutarlılığı, kilit, TTL ve Java iş kodu
+değişmez.
 
 ## Konfigürasyon
 
@@ -410,13 +535,48 @@ GitHub Packages için `read:packages` yetkili token gerekir. Token'ın private `
 
 ## Sık Yenilemelerde Başlangıç Aralığını Koruyun
 
-Kaynak koddaki repository, segment ve durum sorguları için sınırlı bir plan
-tanımlar. Sonucun tamamı en fazla 64 satırsa tek autocommit SELECT kullanılır.
-Daha büyük sonuçlarda mevcut streaming cursor çalışır. Probe satırları
-yayımlanmaz veya cursor'ın veri grubuna eklenmez. Veritabanı sonucu cache'lenmez.
-Sınır aşılırsa bir ek sınırlı okuma yapılır. Sonuçlarınız genellikle büyükse
-`forEachQueryGroup` metodunun String SQL alan önceki overload'unu kullanın.
+Segment ve durum sorguları varsayılan olarak `GroupQuery.cursor(sql)` kullanır.
+Ön okuma ve sorgu tekrarı yoktur. Varsayılan özet yazıcısı yalnız `id`,
+`customer_no`, `full_name`, `segment` ve `status` sütunlarını okur. Ödünç satırları
+sınırlı JSON tamponuna yazar. Müşteri listesi oluşturmaz; kullanılmayan e-posta
+ve tarih sütunlarını okumaz. Cursor bir kez tüketilir. Ardından `index.size`
+alanındaki sayı, nihai çıktı oluşturulurken yazılır. Müşteri dizisi geçici
+tampon içinde ayrıca kaydırılmaz. JSON alan sırası ve çıktı byte'ları değişmez.
+Tam müşteri nesnesi gereken iş kuralları için tipli repository metotları korunur.
+
+Geçici tampon yalnız o yenilemeye aittir. Başlangıç boyutu 4 KiB'dir. Gruplar
+arasında en fazla 32 KiB kapasite yeniden kullanılır. Böylece normal özetler için
+tampon tekrar tekrar küçültülüp büyütülmez. Yeni grup başlarken 32 KiB üzerindeki
+kapasite bırakılır. Global veya thread-local tampon havuzu yoktur.
+Mevcut 1 MiB JSON sınırı geçerlidir. Tamamlanan her grup
+bağımsız bir `byte[]` döndürür. Tamponun yeniden kullanılması kuyruktaki veriyi
+değiştirmez. Bu yol yanıt cache'i veya sıfır kopya yolu değildir. Hata ve iptal,
+yayından önce yenilemeyi durdurur. Cursor yeniden tüketilmez.
+
+Cursor, callback tamamlanana kadar bir veritabanı bağlantısını tutar. Callback
+içindeki Redis batch gönderimi de bu süreye dahildir. Callback'i kısa tutun.
+İlgisiz ağ veya dosya işlemlerini eklemeyin. Detail sayfalamasında ise bağlantı,
+sayfa callback'i çağrılmadan önce bırakılır. Veritabanı sonucu cache'lenmez.
+Diğer repository sınıfları iki plandan birini açıkça seçebilir.
+Kütüphanedeki sınırlı ön okuma davranışı değişmedi.
 Doğrulama, JSON üretimi ve Redis fencing kontrolü Java'da kalır.
+Detail yazıcısı, sabit JSON bölüm başlıklarını `Utf8JsonWriter.literal(...)`
+ile bir kez hazırlar. Bu değişmez byte'lar sınırlı çıktı tamponuna doğrudan
+kopyalanır. Müşteri değerleri yine kaçış kuralları uygulayan alan API'siyle
+yazılır. Yorumlayıcı, reflection, worker veya thread başına tampon eklenmez.
+
+`campaign` yenilemesi de aynı beş özet sütununu okur. Aktif müşteriler ID sırasıyla
+alınır. `sample.writer.campaign-candidate-limit` değeri `1..1000` aralığında tutulur.
+Cursor, müşteri listesi oluşturmadan tek ve sınırlı bir JSON çıktısı yazar.
+`selection.candidateCount` alanı, tek geçişin sonunda nihai çıktıya yazılır.
+Aday dizisi geçici tampon içinde ayrıca kaydırılmaz. JSON yapısı ve
+mevcut tipli repository metotları değişmez.
+
+Kampanya yenilemesinde JDBC bağlantısı, çıktı Redis'e gönderilmeden önce kapanır.
+Başarılı bir sorgu boş dönerse boş `candidates` dizisi yayımlanır. Sorgu, kodlama,
+iptal veya bağlantı kapanışı hata verirse yayın durur. Hatalı sorgunun yerine boş
+sonuç yayımlanmaz. Kullanılmayan sütunlar ve DTO üretimi kaldırılmıştır; son
+`byte[]` çıktısı hâlâ oluşturulur. Mevcut 1 MiB JSON sınırı geçerlidir.
 
 Kısa interval kullanıyorsanız `sample.writer.phase-anchored=true` seçeneği,
 projection'ların başlangıç aralığını korur. Varsayılan `false`, her iş bittikten
