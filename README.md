@@ -70,7 +70,7 @@ Multiple writer replicas can run safely at the same time—each projection (`det
 |---|---|
 | *(default)* | Streaming cursor materializer with batched Redis snapshot writes |
 | `-Pdirect-snapshot-example` | Opt-in direct-buffer & flat snapshot examples (`sample.writer.direct-meta.enabled`, `sample.writer.fused-flat.enabled`) |
-| `-Pglowroot` | Adds optional Glowroot telemetry integration (`0.9.0`) |
+| `-Pglowroot` | Adds optional Glowroot telemetry integration (`0.10.0`) |
 
 ---
 

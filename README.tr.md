@@ -70,7 +70,7 @@ Birden fazla writer kopyası güvenle paralel çalışabilir—her projeksiyon (
 |---|---|
 | *(varsayılan)* | Toplu Redis snapshot yazımıyla akan imleç (streaming cursor) materyalizasyonu |
 | `-Pdirect-snapshot-example` | İsteğe bağlı direct-buffer ve düz snapshot örnekleri (`sample.writer.direct-meta.enabled`, `sample.writer.fused-flat.enabled`) |
-| `-Pglowroot` | İsteğe bağlı Glowroot telemetri entegrasyonunu (`0.9.0`) ekler |
+| `-Pglowroot` | İsteğe bağlı Glowroot telemetri entegrasyonunu (`0.10.0`) ekler |
 
 ---
 
